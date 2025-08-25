@@ -1,0 +1,424 @@
+name: Pull Request Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+    types: [opened, synchronize, reopened]
+
+env:
+  AWS_REGION: ap-northeast-1
+  TERRAFORM_VERSION: 1.5.7
+  NODE_VERSION: 18
+
+jobs:
+  # ================================================
+  # インフラ変更計画の確認
+  # ================================================
+  terraform-plan:
+    name: 'Infrastructure Change Plan'
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.changed_files, 'terraform/') || contains(github.event.pull_request.changed_files, '.github/workflows/')
+    
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ env.TERRAFORM_VERSION }}
+        
+    - name: Configure AWS Credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Terraform Format Check
+      run: terraform fmt -check -recursive terraform/
+      
+    - name: Terraform Plan Analysis
+      id: plan
+      run: |
+        echo "## 📋 Terraform Plan Results" > plan_summary.md
+        echo "" >> plan_summary.md
+        
+        # Plan each module
+        modules=("todo_01_state" "todo_02_security" "todo_03_data" "todo_04_compute" "todo_05_api")
+        for module in "${modules[@]}"; do
+          echo "### 📁 Module: $module" >> plan_summary.md
+          cd "terraform/env/dev/$module"
+          
+          terraform init
+          terraform plan -detailed-exitcode -out="$module.tfplan" > plan_output.txt 2>&1
+          plan_exit_code=$?
+          
+          if [ $plan_exit_code -eq 1 ]; then
+            echo "❌ **FAILED**" >> ../../../../plan_summary.md
+            echo '```' >> ../../../../plan_summary.md
+            cat plan_output.txt >> ../../../../plan_summary.md
+            echo '```' >> ../../../../plan_summary.md
+          elif [ $plan_exit_code -eq 2 ]; then
+            echo "📝 **CHANGES DETECTED**" >> ../../../../plan_summary.md
+            echo '<details><summary>View Changes</summary>' >> ../../../../plan_summary.md
+            echo '' >> ../../../../plan_summary.md
+            echo '```hcl' >> ../../../../plan_summary.md
+            terraform show -no-color $module.tfplan >> ../../../../plan_summary.md 2>&1 || echo "Error showing plan" >> ../../../../plan_summary.md
+            echo '```' >> ../../../../plan_summary.md
+            echo '</details>' >> ../../../../plan_summary.md
+          else
+            echo "✅ **NO CHANGES**" >> ../../../../plan_summary.md
+          fi
+          
+          echo "" >> ../../../../plan_summary.md
+          cd - > /dev/null
+        done
+        
+    - name: Comment Plan Results
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          const plan = fs.readFileSync('plan_summary.md', 'utf8');
+          
+          // Find existing comment
+          const comments = await github.rest.issues.listComments({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: context.issue.number,
+          });
+          
+          const existingComment = comments.data.find(comment => 
+            comment.body.includes('📋 Terraform Plan Results')
+          );
+          
+          if (existingComment) {
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: existingComment.id,
+              body: plan
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: plan
+            });
+          }
+
+  # ================================================
+  # OpenAPI静的解析
+  # ================================================
+  openapi-analysis:
+    name: 'OpenAPI Static Analysis'
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.changed_files, 'docs/') || contains(github.event.pull_request.changed_files, 'openapi/')
+    
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        
+    - name: Find OpenAPI Specifications
+      id: find-specs
+      run: |
+        # Look for OpenAPI specs in common locations
+        specs=$(find . -name "*.yaml" -o -name "*.yml" -o -name "*.json" | grep -E "(openapi|swagger|api)" | head -10)
+        if [ -z "$specs" ]; then
+          echo "No OpenAPI specifications found"
+          echo "specs-found=false" >> $GITHUB_OUTPUT
+        else
+          echo "Found OpenAPI specs: $specs"
+          echo "specs-found=true" >> $GITHUB_OUTPUT
+          echo "$specs" > openapi_specs.txt
+        fi
+        
+    - name: Install OpenAPI Tools
+      if: steps.find-specs.outputs.specs-found == 'true'
+      run: |
+        npm install -g @apidevtools/swagger-parser
+        npm install -g @stoplight/spectral-cli
+        
+    - name: Validate OpenAPI Specifications
+      if: steps.find-specs.outputs.specs-found == 'true'
+      run: |
+        echo "## 📊 OpenAPI Analysis Results" > openapi_results.md
+        echo "" >> openapi_results.md
+        
+        while read -r spec; do
+          echo "### 📄 Validating: $spec" >> openapi_results.md
+          
+          # Swagger Parser validation
+          if swagger-parser validate "$spec"; then
+            echo "✅ **Valid OpenAPI Specification**" >> openapi_results.md
+          else
+            echo "❌ **Invalid OpenAPI Specification**" >> openapi_results.md
+            echo '```' >> openapi_results.md
+            swagger-parser validate "$spec" 2>&1 >> openapi_results.md || true
+            echo '```' >> openapi_results.md
+          fi
+          
+          # Spectral linting (if .spectral.yml exists)
+          if [ -f ".spectral.yml" ]; then
+            echo "" >> openapi_results.md
+            echo "**Linting Results:**" >> openapi_results.md
+            echo '```' >> openapi_results.md
+            spectral lint "$spec" --format stylish >> openapi_results.md 2>&1 || true
+            echo '```' >> openapi_results.md
+          fi
+          
+          echo "" >> openapi_results.md
+        done < openapi_specs.txt
+        
+    - name: Comment OpenAPI Results
+      if: steps.find-specs.outputs.specs-found == 'true'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          
+          if (fs.existsSync('openapi_results.md')) {
+            const results = fs.readFileSync('openapi_results.md', 'utf8');
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: results
+            });
+          }
+
+  # ================================================
+  # アプリ静的解析
+  # ================================================
+  code-analysis:
+    name: 'Application Static Analysis'
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.changed_files, 'lambda/')
+    
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: lambda/package-lock.json
+        
+    - name: Install Dependencies
+      run: |
+        cd lambda
+        npm ci
+        
+    - name: ESLint Analysis
+      run: |
+        cd lambda
+        echo "## 🔍 Static Code Analysis Results" > ../analysis_results.md
+        echo "" >> ../analysis_results.md
+        
+        # Install ESLint if not present
+        if [ ! -f ".eslintrc.js" ] && [ ! -f ".eslintrc.json" ]; then
+          echo "Setting up ESLint..."
+          npm install --save-dev eslint
+          npx eslint --init --yes
+        fi
+        
+        echo "### 📝 ESLint Results" >> ../analysis_results.md
+        echo '```' >> ../analysis_results.md
+        npx eslint functions/ --format stylish >> ../analysis_results.md 2>&1 || true
+        echo '```' >> ../analysis_results.md
+        echo "" >> ../analysis_results.md
+        
+    - name: Security Analysis with npm audit
+      run: |
+        cd lambda
+        echo "### 🔒 Security Audit" >> ../analysis_results.md
+        echo '```' >> ../analysis_results.md
+        npm audit --audit-level moderate >> ../analysis_results.md 2>&1 || true
+        echo '```' >> ../analysis_results.md
+        echo "" >> ../analysis_results.md
+        
+    - name: Comment Analysis Results
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          const results = fs.readFileSync('analysis_results.md', 'utf8');
+          
+          await github.rest.issues.createComment({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: context.issue.number,
+            body: results
+          });
+
+  # ================================================
+  # アプリテスト実行
+  # ================================================
+  application-tests:
+    name: 'Application Tests'
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.changed_files, 'lambda/')
+    
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: lambda/package-lock.json
+        
+    - name: Install Dependencies
+      run: |
+        cd lambda
+        npm ci
+        
+    - name: Run Unit Tests
+      run: |
+        cd lambda/test
+        npm install
+        
+        echo "## 🧪 Test Results" > ../../test_results.md
+        echo "" >> ../../test_results.md
+        
+        echo "### Unit Tests" >> ../../test_results.md
+        echo '```' >> ../../test_results.md
+        
+        # Run working tests
+        npm test > test_output.txt 2>&1
+        test_exit_code=$?
+        
+        cat test_output.txt >> ../../test_results.md
+        echo '```' >> ../../test_results.md
+        echo "" >> ../../test_results.md
+        
+        if [ $test_exit_code -eq 0 ]; then
+          echo "✅ **All tests passed**" >> ../../test_results.md
+        else
+          echo "❌ **Some tests failed**" >> ../../test_results.md
+        fi
+        
+    - name: Comment Test Results
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          const results = fs.readFileSync('test_results.md', 'utf8');
+          
+          await github.rest.issues.createComment({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: context.issue.number,
+            body: results
+          });
+          
+  # ================================================
+  # 総合ステータス確認
+  # ================================================
+  pr-status:
+    name: 'PR Status Summary'
+    runs-on: ubuntu-latest
+    needs: [terraform-plan, openapi-analysis, code-analysis, application-tests]
+    if: always()
+    
+    steps:
+    - name: Generate Status Summary
+      run: |
+        echo "## 📋 Pull Request Validation Summary" > pr_summary.md
+        echo "" >> pr_summary.md
+        echo "**Branch:** \`${{ github.head_ref }}\`" >> pr_summary.md
+        echo "**Target:** \`${{ github.base_ref }}\`" >> pr_summary.md
+        echo "**Author:** @${{ github.actor }}" >> pr_summary.md
+        echo "" >> pr_summary.md
+        
+        # Check job statuses
+        echo "### 🔍 Validation Results" >> pr_summary.md
+        echo "" >> pr_summary.md
+        
+        # Terraform Plan
+        if [ "${{ needs.terraform-plan.result }}" == "success" ]; then
+          echo "- ✅ Infrastructure Change Plan" >> pr_summary.md
+        elif [ "${{ needs.terraform-plan.result }}" == "failure" ]; then
+          echo "- ❌ Infrastructure Change Plan" >> pr_summary.md
+        elif [ "${{ needs.terraform-plan.result }}" == "skipped" ]; then
+          echo "- ⏭️ Infrastructure Change Plan (No Changes)" >> pr_summary.md
+        fi
+        
+        # OpenAPI Analysis
+        if [ "${{ needs.openapi-analysis.result }}" == "success" ]; then
+          echo "- ✅ OpenAPI Static Analysis" >> pr_summary.md
+        elif [ "${{ needs.openapi-analysis.result }}" == "failure" ]; then
+          echo "- ❌ OpenAPI Static Analysis" >> pr_summary.md
+        elif [ "${{ needs.openapi-analysis.result }}" == "skipped" ]; then
+          echo "- ⏭️ OpenAPI Static Analysis (No Changes)" >> pr_summary.md
+        fi
+        
+        # Code Analysis
+        if [ "${{ needs.code-analysis.result }}" == "success" ]; then
+          echo "- ✅ Application Static Analysis" >> pr_summary.md
+        elif [ "${{ needs.code-analysis.result }}" == "failure" ]; then
+          echo "- ❌ Application Static Analysis" >> pr_summary.md
+        elif [ "${{ needs.code-analysis.result }}" == "skipped" ]; then
+          echo "- ⏭️ Application Static Analysis (No Changes)" >> pr_summary.md
+        fi
+        
+        # Application Tests
+        if [ "${{ needs.application-tests.result }}" == "success" ]; then
+          echo "- ✅ Application Tests" >> pr_summary.md
+        elif [ "${{ needs.application-tests.result }}" == "failure" ]; then
+          echo "- ❌ Application Tests" >> pr_summary.md
+        elif [ "${{ needs.application-tests.result }}" == "skipped" ]; then
+          echo "- ⏭️ Application Tests (No Changes)" >> pr_summary.md
+        fi
+        
+        echo "" >> pr_summary.md
+        echo "---" >> pr_summary.md
+        echo "*Generated at: $(date)*" >> pr_summary.md
+        
+    - name: Update PR Status Comment
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          const summary = fs.readFileSync('pr_summary.md', 'utf8');
+          
+          // Find existing summary comment
+          const comments = await github.rest.issues.listComments({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: context.issue.number,
+          });
+          
+          const existingSummary = comments.data.find(comment => 
+            comment.body.includes('📋 Pull Request Validation Summary')
+          );
+          
+          if (existingSummary) {
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: existingSummary.id,
+              body: summary
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: summary
+            });
+          }

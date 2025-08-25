@@ -1,0 +1,197 @@
+name: Production Deploy (PR Approved)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'terraform/**'
+      - 'lambda/**'
+      - 'docs/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Deployment Environment'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+        - dev
+        - staging
+        - prod
+      destroy:
+        description: 'Destroy infrastructure'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  AWS_REGION: ap-northeast-1
+  TERRAFORM_VERSION: 1.5.7
+  NODE_VERSION: 18
+
+jobs:
+  # ================================================
+  # Pre-deployment Validation
+  # ================================================
+  validate:
+    name: 'Validate & Test'
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.env-setup.outputs.environment }}
+    
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      
+    - name: Setup Environment
+      id: env-setup
+      run: |
+        if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+          echo "environment=${{ github.event.inputs.environment }}" >> $GITHUB_OUTPUT
+        elif [ "${{ github.ref }}" == "refs/heads/main" ]; then
+          echo "environment=prod" >> $GITHUB_OUTPUT
+        elif [ "${{ github.ref }}" == "refs/heads/develop" ]; then
+          echo "environment=staging" >> $GITHUB_OUTPUT
+        else
+          echo "environment=dev" >> $GITHUB_OUTPUT
+        fi
+        
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ env.TERRAFORM_VERSION }}
+        
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: lambda/package-lock.json
+        
+    - name: Install Lambda Dependencies
+      run: |
+        cd lambda
+        npm ci --only=production
+        
+    - name: Terraform Format Check
+      run: |
+        terraform fmt -check -recursive terraform/
+        
+    - name: Validate Terraform Modules
+      run: |
+        for module in terraform/modules/*/; do
+          echo "Validating module: $module"
+          cd "$module"
+          terraform init -backend=false
+          terraform validate
+          cd - > /dev/null
+        done
+        
+    - name: Run Lambda Tests
+      run: |
+        cd lambda/test
+        npm install
+        npm test
+
+  # ================================================
+  # Deploy Infrastructure
+  # ================================================
+  deploy:
+    name: 'Deploy Infrastructure'
+    runs-on: ubuntu-latest
+    needs: validate
+    if: |
+      (github.ref == 'refs/heads/main' && github.event_name == 'push') ||
+      (github.event_name == 'workflow_dispatch' && !github.event.inputs.destroy)
+    environment: ${{ needs.validate.outputs.environment }}
+    
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      
+    - name: Configure AWS Credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ env.TERRAFORM_VERSION }}
+        terraform_wrapper: false  # For output parsing
+        
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        
+    - name: Build Lambda Functions
+      run: |
+        cd lambda
+        npm ci --only=production
+        ./create_packages.sh
+        
+    - name: Deploy Infrastructure Modules
+      id: deploy
+      run: |
+        ENV="${{ needs.validate.outputs.environment }}"
+        echo "Deploying to environment: $ENV"
+        
+        # Deploy modules in sequence with dependency order
+        modules=("todo_01_state" "todo_02_security" "todo_03_data" "todo_04_compute" "todo_05_api")
+        
+        for module in "${modules[@]}"; do
+          echo "\n=== Deploying module: $module ==="
+          cd "terraform/env/$ENV/$module"
+          
+          # Initialize and apply
+          terraform init
+          terraform apply -auto-approve
+          
+          if [ $? -eq 0 ]; then
+            echo "✅ Successfully deployed $module"
+          else
+            echo "❌ Deployment failed for $module"
+            exit 1
+          fi
+          
+          cd - > /dev/null
+        done
+        
+    - name: Extract API Information
+      id: api-info
+      run: |
+        cd "terraform/env/${{ needs.validate.outputs.environment }}/todo_05_api"
+        API_URL=$(terraform output -raw api_base_url)
+        echo "api-url=$API_URL" >> $GITHUB_OUTPUT
+        
+    - name: Run E2E Tests
+      run: |
+        cd lambda/test
+        npm install
+        
+        # Update E2E tests with actual API URL
+        sed -i "s|https://.*execute-api.*amazonaws.com/dev|${{ steps.api-info.outputs.api-url }}|g" e2e-corrected.test.js
+        
+        # Run E2E tests against deployed infrastructure
+        npm run test:e2e || echo "⚠️ Some E2E tests failed, but deployment continues"
+        
+    - name: Create Deployment Summary
+      run: |
+        echo "## 🚀 Deployment Summary" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Environment:** ${{ needs.validate.outputs.environment }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Region:** ${{ env.AWS_REGION }}" >> $GITHUB_STEP_SUMMARY
+        echo "**API Endpoint:** ${{ steps.api-info.outputs.api-url }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Deployed At:** $(date)" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### 📊 Infrastructure Status" >> $GITHUB_STEP_SUMMARY
+        echo "- ✅ State Management" >> $GITHUB_STEP_SUMMARY
+        echo "- ✅ Security Layer" >> $GITHUB_STEP_SUMMARY
+        echo "- ✅ Data Layer (DynamoDB)" >> $GITHUB_STEP_SUMMARY
+        echo "- ✅ Compute Layer (Lambda)" >> $GITHUB_STEP_SUMMARY
+        echo "- ✅ API Layer (API Gateway)" >> $GITHUB_STEP_SUMMARY

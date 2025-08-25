@@ -1,0 +1,44 @@
+# OpenAPI Spectral Linting Configuration
+# https://meta.stoplight.io/docs/spectral/
+
+extends: ["spectral:oas"]
+
+rules:
+  # API Design Rules
+  info-contact: error
+  info-description: error
+  operation-description: error
+  operation-operationId-unique: error
+  operation-operationId-valid-in-url: error
+  operation-parameters: error
+  operation-tag-defined: error
+  
+  # Schema Rules
+  typed-enum: error
+  oas3-schema: error
+  
+  # Custom Rules
+  no-$ref-siblings: error
+  operation-2xx-response: error
+  operation-4xx-response: warn
+  
+  # Path Rules
+  paths-kebab-case: warn
+  
+  # Custom TodoAPI specific rules
+  todo-api-versioning:
+    description: API paths should include version
+    given: "$.paths[*]~"
+    then:
+      function: pattern
+      functionOptions:
+        match: "^/v[0-9]+/"
+    severity: warn
+    
+  todo-api-response-schema:
+    description: All responses should have proper schema definition
+    given: "$.paths[*][*].responses[*]"
+    then:
+      field: content
+      function: truthy
+    severity: error

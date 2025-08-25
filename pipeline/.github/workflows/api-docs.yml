@@ -1,0 +1,548 @@
+name: API Documentation
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'docs/**'
+      - 'lambda/**'
+      - 'terraform/**'
+  workflow_dispatch:
+
+env:
+  NODE_VERSION: 18
+
+jobs:
+  # ================================================
+  # Generate and Deploy API Documentation
+  # ================================================
+  generate-docs:
+    name: 'Generate API Docs'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        
+    - name: Configure AWS Credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ap-northeast-1
+        
+    - name: Get API Gateway URL
+      id: api-url
+      run: |
+        # Try to get API Gateway URL from Terraform outputs
+        if [ -d "terraform/env/dev/todo_05_api" ]; then
+          cd terraform/env/dev/todo_05_api
+          terraform init > /dev/null 2>&1 || true
+          API_URL=$(terraform output -raw api_base_url 2>/dev/null || echo "")
+          
+          if [ -n "$API_URL" ]; then
+            echo "api-url=$API_URL" >> $GITHUB_OUTPUT
+            echo "Found API URL from Terraform: $API_URL"
+          else
+            echo "api-url=https://your-api-id.execute-api.ap-northeast-1.amazonaws.com/dev" >> $GITHUB_OUTPUT
+            echo "Using placeholder API URL"
+          fi
+        else
+          echo "api-url=https://your-api-id.execute-api.ap-northeast-1.amazonaws.com/dev" >> $GITHUB_OUTPUT
+          echo "Using placeholder API URL"
+        fi
+        
+    - name: Generate OpenAPI Specification
+      run: |
+        mkdir -p docs/api
+        
+        # Create OpenAPI specification based on Lambda functions
+        cat > docs/api/openapi.yaml << 'EOF'
+        openapi: 3.0.3
+        info:
+          title: TodoAPI
+          description: A simple Todo API built with AWS Lambda and DynamoDB
+          version: 1.0.0
+          contact:
+            name: TodoAPI Support
+            email: support@todoapi.example.com
+        
+        servers:
+          - url: ${{ steps.api-url.outputs.api-url }}
+            description: Development server
+        
+        paths:
+          /users/{userId}/todos:
+            get:
+              summary: List user's todos
+              operationId: listTodos
+              tags:
+                - Todos
+              parameters:
+                - name: userId
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                  description: User ID
+                - name: status
+                  in: query
+                  required: false
+                  schema:
+                    type: string
+                    enum: [pending, completed, in-progress]
+                  description: Filter by todo status
+              responses:
+                '200':
+                  description: List of todos
+                  content:
+                    application/json:
+                      schema:
+                        type: object
+                        properties:
+                          todos:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/Todo'
+                '500':
+                  description: Internal server error
+            
+            post:
+              summary: Create a new todo
+              operationId: createTodo
+              tags:
+                - Todos
+              parameters:
+                - name: userId
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                  description: User ID
+              requestBody:
+                required: true
+                content:
+                  application/json:
+                    schema:
+                      $ref: '#/components/schemas/CreateTodoRequest'
+              responses:
+                '201':
+                  description: Todo created successfully
+                  content:
+                    application/json:
+                      schema:
+                        $ref: '#/components/schemas/Todo'
+                '400':
+                  description: Bad request
+                '500':
+                  description: Internal server error
+        
+          /users/{userId}/todos/{todoId}:
+            get:
+              summary: Get a specific todo
+              operationId: getTodo
+              tags:
+                - Todos
+              parameters:
+                - name: userId
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                  description: User ID
+                - name: todoId
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                  description: Todo ID
+              responses:
+                '200':
+                  description: Todo details
+                  content:
+                    application/json:
+                      schema:
+                        $ref: '#/components/schemas/Todo'
+                '404':
+                  description: Todo not found
+                '500':
+                  description: Internal server error
+            
+            put:
+              summary: Update a todo
+              operationId: updateTodo
+              tags:
+                - Todos
+              parameters:
+                - name: userId
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                  description: User ID
+                - name: todoId
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                  description: Todo ID
+              requestBody:
+                required: true
+                content:
+                  application/json:
+                    schema:
+                      $ref: '#/components/schemas/UpdateTodoRequest'
+              responses:
+                '200':
+                  description: Todo updated successfully
+                  content:
+                    application/json:
+                      schema:
+                        $ref: '#/components/schemas/Todo'
+                '404':
+                  description: Todo not found
+                '500':
+                  description: Internal server error
+            
+            delete:
+              summary: Delete a todo
+              operationId: deleteTodo
+              tags:
+                - Todos
+              parameters:
+                - name: userId
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                  description: User ID
+                - name: todoId
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                  description: Todo ID
+              responses:
+                '200':
+                  description: Todo deleted successfully
+                '404':
+                  description: Todo not found
+                '500':
+                  description: Internal server error
+        
+          /users/{userId}/todos/batch:
+            post:
+              summary: Batch operations on todos
+              operationId: batchTodos
+              tags:
+                - Todos
+              parameters:
+                - name: userId
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                  description: User ID
+              requestBody:
+                required: true
+                content:
+                  application/json:
+                    schema:
+                      $ref: '#/components/schemas/BatchRequest'
+              responses:
+                '200':
+                  description: Batch operation completed
+                  content:
+                    application/json:
+                      schema:
+                        type: object
+                        properties:
+                          results:
+                            type: array
+                            items:
+                              type: object
+                '400':
+                  description: Bad request
+                '500':
+                  description: Internal server error
+        
+        components:
+          schemas:
+            Todo:
+              type: object
+              required:
+                - todoId
+                - userId
+                - title
+                - status
+                - createdAt
+                - updatedAt
+              properties:
+                todoId:
+                  type: string
+                  description: Unique todo identifier
+                  example: "todo-123"
+                userId:
+                  type: string
+                  description: User identifier
+                  example: "user-456"
+                title:
+                  type: string
+                  description: Todo title
+                  example: "Complete project documentation"
+                description:
+                  type: string
+                  description: Todo description
+                  example: "Write comprehensive API documentation"
+                status:
+                  type: string
+                  enum: [pending, completed, in-progress]
+                  description: Todo status
+                  example: "pending"
+                priority:
+                  type: string
+                  enum: [low, medium, high]
+                  description: Todo priority
+                  example: "medium"
+                dueDate:
+                  type: string
+                  format: date-time
+                  description: Due date for the todo
+                createdAt:
+                  type: string
+                  format: date-time
+                  description: Creation timestamp
+                updatedAt:
+                  type: string
+                  format: date-time
+                  description: Last update timestamp
+            
+            CreateTodoRequest:
+              type: object
+              required:
+                - title
+              properties:
+                title:
+                  type: string
+                  description: Todo title
+                  example: "Complete project documentation"
+                description:
+                  type: string
+                  description: Todo description
+                  example: "Write comprehensive API documentation"
+                status:
+                  type: string
+                  enum: [pending, completed, in-progress]
+                  description: Todo status
+                  default: "pending"
+                priority:
+                  type: string
+                  enum: [low, medium, high]
+                  description: Todo priority
+                  default: "medium"
+                dueDate:
+                  type: string
+                  format: date-time
+                  description: Due date for the todo
+            
+            UpdateTodoRequest:
+              type: object
+              properties:
+                title:
+                  type: string
+                  description: Todo title
+                description:
+                  type: string
+                  description: Todo description
+                status:
+                  type: string
+                  enum: [pending, completed, in-progress]
+                  description: Todo status
+                priority:
+                  type: string
+                  enum: [low, medium, high]
+                  description: Todo priority
+                dueDate:
+                  type: string
+                  format: date-time
+                  description: Due date for the todo
+            
+            BatchRequest:
+              type: object
+              required:
+                - operations
+              properties:
+                operations:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - operation
+                      - todoId
+                    properties:
+                      operation:
+                        type: string
+                        enum: [create, update, delete]
+                      todoId:
+                        type: string
+                      data:
+                        type: object
+                        description: Operation data (for create/update)
+        
+        tags:
+          - name: Todos
+            description: Todo management operations
+        EOF
+        
+    - name: Install Documentation Tools
+      run: |
+        npm install -g redoc-cli
+        npm install -g @apidevtools/swagger-parser
+        
+    - name: Validate OpenAPI Specification
+      run: |
+        echo "Validating OpenAPI specification..."
+        swagger-parser validate docs/api/openapi.yaml
+        
+    - name: Generate HTML Documentation
+      run: |
+        echo "Generating API documentation..."
+        npx redoc-cli build docs/api/openapi.yaml --output docs/api/index.html --title "TodoAPI Documentation"
+        
+        # Create a simple landing page
+        cat > docs/index.html << 'EOF'
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>TodoAPI Documentation</title>
+            <style>
+                body {
+                    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                    max-width: 800px;
+                    margin: 0 auto;
+                    padding: 20px;
+                    background-color: #f5f5f5;
+                }
+                .header {
+                    text-align: center;
+                    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                    color: white;
+                    padding: 40px 20px;
+                    border-radius: 10px;
+                    margin-bottom: 30px;
+                }
+                .card {
+                    background: white;
+                    padding: 30px;
+                    border-radius: 10px;
+                    box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+                    margin-bottom: 20px;
+                }
+                .btn {
+                    display: inline-block;
+                    padding: 12px 24px;
+                    background: #667eea;
+                    color: white;
+                    text-decoration: none;
+                    border-radius: 5px;
+                    margin: 10px;
+                    transition: background 0.3s;
+                }
+                .btn:hover {
+                    background: #5a6fd8;
+                }
+                .meta {
+                    color: #666;
+                    font-size: 0.9em;
+                    margin-top: 20px;
+                }
+            </style>
+        </head>
+        <body>
+            <div class="header">
+                <h1>📋 TodoAPI Documentation</h1>
+                <p>A comprehensive REST API for todo management built with AWS Lambda and DynamoDB</p>
+            </div>
+            
+            <div class="card">
+                <h2>📚 API Documentation</h2>
+                <p>Interactive API documentation with live examples and testing capabilities.</p>
+                <a href="api/" class="btn">View API Documentation</a>
+            </div>
+            
+            <div class="card">
+                <h2>🚀 Quick Start</h2>
+                <p>Get started with the TodoAPI in minutes:</p>
+                <ul>
+                    <li><strong>Base URL:</strong> ${{ steps.api-url.outputs.api-url }}</li>
+                    <li><strong>Authentication:</strong> None required for demo</li>
+                    <li><strong>Content-Type:</strong> application/json</li>
+                </ul>
+                
+                <h3>Example Request</h3>
+                <pre style="background: #f8f8f8; padding: 15px; border-radius: 5px; overflow-x: auto;">
+        curl -X POST "${{ steps.api-url.outputs.api-url }}/users/demo-user/todos" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "title": "Learn TodoAPI",
+            "description": "Explore the TodoAPI documentation and examples",
+            "priority": "high"
+          }'
+                </pre>
+            </div>
+            
+            <div class="card">
+                <h2>⚡ Features</h2>
+                <ul>
+                    <li>✅ Full CRUD operations for todos</li>
+                    <li>📋 User-scoped todo management</li>
+                    <li>⚙️ Batch operations support</li>
+                    <li>🏷️ Status and priority tracking</li>
+                    <li>📅 Due date management</li>
+                    <li>☁️ Serverless architecture with AWS Lambda</li>
+                    <li>💾 DynamoDB for persistent storage</li>
+                </ul>
+            </div>
+            
+            <div class="meta">
+                <p>Generated automatically by GitHub Actions • Last updated: ${new Date().toISOString()}</p>
+            </div>
+        </body>
+        </html>
+        EOF
+        
+    - name: Setup Pages
+      uses: actions/configure-pages@v4
+      
+    - name: Upload Pages Artifact
+      uses: actions/upload-pages-artifact@v3
+      with:
+        path: docs/
+        
+    - name: Deploy to GitHub Pages
+      id: deployment
+      uses: actions/deploy-pages@v4
+      
+    - name: Create Deployment Summary
+      run: |
+        echo "## 📚 API Documentation Deployed" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Documentation URL:** ${{ steps.deployment.outputs.page_url }}" >> $GITHUB_STEP_SUMMARY
+        echo "**API Base URL:** ${{ steps.api-url.outputs.api-url }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Generated At:** $(date)" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### 📋 Available Documentation" >> $GITHUB_STEP_SUMMARY
+        echo "- 🏠 [Landing Page](${{ steps.deployment.outputs.page_url }})" >> $GITHUB_STEP_SUMMARY
+        echo "- 📖 [Interactive API Docs](${{ steps.deployment.outputs.page_url }}api/)" >> $GITHUB_STEP_SUMMARY
