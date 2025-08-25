@@ -1,0 +1,50 @@
+{
+  "name": "todo-api-lambda-functions",
+  "version": "1.0.0",
+  "description": "AWS Lambda functions for TodoAPI",
+  "main": "index.js",
+  "scripts": {
+    "test": "npm run test:unit",
+    "test:unit": "NODE_ENV=test jest --testMatch='**/test/**/*.test.js' --testPathIgnorePatterns='e2e'",
+    "test:integration": "NODE_ENV=test jest --testMatch='**/test/**/integration.test.js'",
+    "test:e2e": "NODE_ENV=test jest --testMatch='**/test/**/e2e*.test.js'",
+    "test:coverage": "NODE_ENV=test jest --coverage",
+    "lint": "eslint functions/",
+    "lint:fix": "eslint functions/ --fix",
+    "build": "./create_packages.sh"
+  },
+  "dependencies": {
+    "aws-sdk": "^2.1467.0",
+    "uuid": "^9.0.0"
+  },
+  "devDependencies": {
+    "aws-sdk-mock": "^5.8.0",
+    "jest": "^29.7.0",
+    "eslint": "^8.45.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "aws",
+    "lambda",
+    "dynamodb",
+    "serverless",
+    "api",
+    "todo"
+  ],
+  "author": "TodoAPI Team",
+  "license": "MIT",
+  "jest": {
+    "testEnvironment": "node",
+    "collectCoverageFrom": [
+      "functions/**/*.js",
+      "!functions/**/node_modules/**",
+      "!functions/**/test/**"
+    ],
+    "coverageDirectory": "test/coverage",
+    "coverageReporters": ["text", "lcov", "html"],
+    "testTimeout": 10000,
+    "setupFilesAfterEnv": []
+  }
+}

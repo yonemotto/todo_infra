@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Todo List API - Swagger UI</title>
+    <link rel="stylesheet" type="text/css" href="https://unpkg.com/swagger-ui-dist@5.9.0/swagger-ui.css" />
+    <style>
+        html {
+            box-sizing: border-box;
+            overflow: -moz-scrollbars-vertical;
+            overflow-y: scroll;
+        }
+        *, *:before, *:after {
+            box-sizing: inherit;
+        }
+        body {
+            margin:0;
+            background: #fafafa;
+        }
+        .swagger-ui .topbar {
+            background-color: #2c3e50;
+        }
+        .swagger-ui .topbar .download-url-wrapper {
+            display: none;
+        }
+        .custom-header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px;
+            text-align: center;
+            margin-bottom: 20px;
+        }
+        .custom-header h1 {
+            margin: 0;
+            font-size: 2.5em;
+            font-weight: 300;
+        }
+        .custom-header p {
+            margin: 10px 0 0 0;
+            font-size: 1.2em;
+            opacity: 0.9;
+        }
+        .info-section {
+            background: white;
+            border: 1px solid #e3e3e3;
+            border-radius: 4px;
+            margin: 20px;
+            padding: 20px;
+        }
+        .info-section h3 {
+            color: #3b4151;
+            margin-top: 0;
+        }
+        .info-section ul {
+            margin: 10px 0;
+            padding-left: 20px;
+        }
+        .info-section li {
+            margin: 5px 0;
+        }
+        .highlight {
+            background: #f8f9fa;
+            border-left: 4px solid #007bff;
+            padding: 15px;
+            margin: 10px 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="custom-header">
+        <h1>Todo List API</h1>
+        <p>ユーザーごとのTodoアイテム管理API - インタラクティブドキュメント</p>
+    </div>
+
+    <div class="info-section">
+        <h3>📋 API概要</h3>
+        <div class="highlight">
+            <strong>目的:</strong> 課題要件を満たすTodoアイテムのCRUD操作を提供<br>
+            <strong>認証:</strong> JWT Bearer Token<br>
+            <strong>レスポンス形式:</strong> JSON<br>
+            <strong>文字エンコーディング:</strong> UTF-8
+        </div>
+
+        <h3>🚀 実装済み機能</h3>
+        <ul>
+            <li><strong>基本CRUD操作:</strong> 作成・読取・更新・削除</li>
+            <li><strong>ユーザー分離:</strong> ユーザーごとの独立したTodoアイテム管理</li>
+            <li><strong>検索・フィルタリング:</strong> ステータス、ソート、ページネーション</li>
+            <li><strong>一括操作:</strong> 複数アイテムの一括更新・削除</li>
+            <li><strong>拡張属性:</strong> 優先度、期限、タグ機能</li>
+            <li><strong>ヘルスチェック:</strong> システム稼働状況の確認</li>
+        </ul>
+
+        <h3>🔧 使用方法</h3>
+        <ol>
+            <li>下記のSwagger UIで各エンドポイントの詳細を確認</li>
+            <li>「Authorize」ボタンでJWTトークンを設定</li>
+            <li>「Try it out」でリクエストをテスト実行</li>
+            <li>レスポンスの確認とcURLコマンドの生成</li>
+        </ol>
+
+        <h3>⚠️ 注意事項</h3>
+        <ul>
+            <li>本APIは認証が必要です（JWT Bearer Token）</li>
+            <li>userIdはUUID形式で指定してください</li>
+            <li>タイトル・内容は必須項目です</li>
+            <li>レート制限: 1000リクエスト/秒</li>
+        </ul>
+    </div>
+
+    <div id="swagger-ui"></div>
+
+    <script src="https://unpkg.com/swagger-ui-dist@5.9.0/swagger-ui-bundle.js"></script>
+    <script src="https://unpkg.com/swagger-ui-dist@5.9.0/swagger-ui-standalone-preset.js"></script>
+    <script>
+        window.onload = function() {
+            // OpenAPI仕様の読み込み
+            fetch('../open_api/openapi.yaml')
+                .then(response => response.text())
+                .then(yamlText => {
+                    // Swagger UIの初期化
+                    const ui = SwaggerUIBundle({
+                        url: '../open_api/openapi.yaml', // OpenAPI仕様ファイルのパス
+                        dom_id: '#swagger-ui',
+                        deepLinking: true,
+                        presets: [
+                            SwaggerUIBundle.presets.apis,
+                            SwaggerUIStandalonePreset
+                        ],
+                        plugins: [
+                            SwaggerUIBundle.plugins.DownloadUrl
+                        ],
+                        layout: "StandaloneLayout",
+                        defaultModelsExpandDepth: 2,
+                        defaultModelExpandDepth: 2,
+                        displayOperationId: false,
+                        displayRequestDuration: true,
+                        docExpansion: 'list',
+                        filter: true,
+                        showExtensions: true,
+                        showCommonExtensions: true,
+                        tryItOutEnabled: true,
+                        requestInterceptor: (request) => {
+                            // リクエストにタイムスタンプを追加（デバッグ用）
+                            console.log('API Request:', request);
+                            return request;
+                        },
+                        responseInterceptor: (response) => {
+                            // レスポンスのロギング（デバッグ用）
+                            console.log('API Response:', response);
+                            return response;
+                        }
+                    });
+
+                    // カスタム認証ヘッダーの設定例
+                    ui.preauthorizeApiKey('bearerAuth', 'your-jwt-token-here');
+                })
+                .catch(error => {
+                    console.error('OpenAPI spec loading error:', error);
+                    document.getElementById('swagger-ui').innerHTML = 
+                        '<div style="color: red; padding: 20px; text-align: center;">' +
+                        '<h3>エラー: OpenAPI仕様ファイルを読み込めませんでした</h3>' +
+                        '<p>ファイルパス: ../open_api/openapi.yaml</p>' +
+                        '<p>ローカルサーバーでこのHTMLファイルを開いてください。</p>' +
+                        '</div>';
+                });
+        }
+
+        // プリティプリントJSON用の関数
+        function prettyPrintJson(json) {
+            return JSON.stringify(json, null, 2);
+        }
+    </script>
+</body>
+</html>
